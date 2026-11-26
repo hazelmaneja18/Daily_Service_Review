@@ -420,7 +420,7 @@
       <div class="kpi-val-row">
         <span class="kpi-val" id="kpiAHTVal">--</span>
       </div>
-      <span class="kpi-sub" id="kpiAHTSub">Overall Target &lt; 18:50</span>
+      <span class="kpi-sub" id="kpiAHTSub">Overall Target &lt; 18:30</span>
     </div>
 
     <div class="kpi-card">
@@ -720,7 +720,7 @@
       }
     };
 
-    // Dashed goal line with a small tag (used for the 18:50 handle-time target)
+    // Dashed goal line with a small tag (used for the 18:30 handle-time target)
     const targetLinePlugin = {
       id: 'targetLine',
       afterDatasetsDraw(chart, args, opts) {
@@ -1099,7 +1099,7 @@
       } else {
         document.getElementById('kpiAHTPill').innerText = ahtSec <= 1200 ? 'On Target' : 'Review';
         document.getElementById('kpiAHTPill').className = ahtSec <= 1200 ? 'kpi-pill pill-green' : 'kpi-pill pill-rose';
-        document.getElementById('kpiAHTSub').innerText = 'Target < 18:50';
+        document.getElementById('kpiAHTSub').innerText = 'Target < 18:30';
       }
 
       const slaPct = primary.slaPercent || 0;
@@ -1130,7 +1130,7 @@
     }
 
     function renderHandleTimeCharts(months, dataMap) {
-      /* 1) Average Handle Time -> lollipop with a 18:50 target line */
+      /* 1) Average Handle Time -> lollipop with a 18:30 target line */
       const ahtCtx = document.getElementById('ahtSummaryChart').getContext('2d');
       const dataValsAHT = months.map(m => dataMap[m]?.ahtSec || 0);
 
@@ -1155,7 +1155,7 @@
             legend: { display: false },
             barTrack: { enabled: true },
             lollipopCap: { enabled: true, radius: 12 },
-            targetLine: { value: 1200, label: 'TARGET 18:50' },
+            targetLine: { value: 1200, label: 'TARGET 18:30' },
             tooltip: tooltipStyle({ label: (c) => ` Avg Handle Time  ${timeSecToHMS(c.parsed.x)}` }),
             datalabels: pillLabels(12.5, {
               anchor: 'end', align: 'right', offset: 20,
