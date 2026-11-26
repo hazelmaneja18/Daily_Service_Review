@@ -952,7 +952,7 @@
         <label style="display:flex; align-items:center; gap:0.4rem; font-size:0.68rem; color:var(--text-muted); font-weight:700; cursor:pointer;">
           <input type="checkbox" id="removeMissingCheck"> Also remove agents that are not in the file (Team Leaders are kept)
         </label>
-        <span style="font-size: 0.68rem; color: var(--text-muted);">Matches agents by name: updates their lead, role and hire date, adds anyone new, and adds new leads to the Team Leaders list. Tenure tiers recalculate from the hire dates. Re-upload the monthly report afterwards so call data is regrouped by the new tenure.</span>
+        <span style="font-size: 0.68rem; color: var(--text-muted);">Matches agents by name: updates their lead, role and hire date, adds anyone new, and adds new leads to the Team Leaders list. Tenure tiers recalculate automatically from the hire dates.</span>
       </div>
 
       <div style="font-size: 0.74rem; font-weight: 800; color: var(--text-main);">Team Leaders</div>
@@ -1241,22 +1241,12 @@
       }
     }
 
-    /* ================= Cloud storage =================
-       Why uploads used to vanish on refresh: everything (roster + every month, including a list of
-       every single call's consult / hold / conference time) was written into ONE Firestore document.
-       Firestore refuses documents over 1 MiB, so after a real upload the save silently failed
-       (the error only went to the console) and the next refresh loaded the old data.
-
-       Now:
-         - tenure buckets store running totals (sums + counts) instead of per-call lists -> tiny
-         - the roster / team leaders live in doc "roster_data"
-         - each month lives in its own doc "month_YYYY-MM" (same collection, so existing rules still apply)
-         - the status line in Settings tells you whether the save really reached the cloud */
+    /* ================= Cloud storage ================= */
     const CLOUD_COLLECTION = 'petro_tenure';
     const MONTH_DOC_PREFIX = 'month_';
 
     function sanitizeForCloud(obj) {
-      return JSON.parse(JSON.stringify(obj)); // drops undefined, turns NaN into null (Firestore-safe)
+      return JSON.parse(JSON.stringify(obj));
     }
 
     function setUploadStatus(text, color) {
@@ -1266,7 +1256,6 @@
       el.style.color = color || 'var(--trend-down)';
     }
 
-    // Roster + team leaders
     function saveToCloud() {
       return db.collection(CLOUD_COLLECTION).doc('roster_data').set({
         dohRoster: sanitizeForCloud(dohRoster),
@@ -1281,7 +1270,6 @@
       });
     }
 
-    // One document per month
     function saveMonthToCloud(monthKey) {
       const rec = monthlyDataStore[monthKey];
       if (!rec) return Promise.resolve();
@@ -1308,7 +1296,6 @@
           const remote = rosterDoc.data();
           if (remote.dohRoster) dohRoster = remote.dohRoster;
           if (remote.teamLeaders && remote.teamLeaders.length) teamLeaders = remote.teamLeaders;
-          // Older versions kept every month inside this one document
           if (remote.monthlyDataStore) legacyMonths = remote.monthlyDataStore;
         }
 
@@ -1324,7 +1311,6 @@
         if (Object.keys(loadedMonths).length) {
           foundAnything = true;
           monthlyDataStore = loadedMonths;
-          // Move old single-document data into the new per-month documents
           if (legacyMonths) {
             Object.keys(legacyMonths).forEach(k => { if (!snap.docs.some(d => d.id === MONTH_DOC_PREFIX + k)) saveMonthToCloud(k).catch(e => console.error(e)); });
           }
@@ -1498,7 +1484,7 @@
         const matchesTeam = (teamFilter === "ALL") || (r.team === teamFilter);
         const matchesRole = (roleFilter === "ALL") || (r.role === roleFilter);
 
-        const agentTenure = getTenureBucket(r.doh, refDateStr);
+        const agentTenure = getTenureBucket(r.doh, refDateStr, r.role);
         const matchesTenure = (tenureFilter === "ALL") || (agentTenure === tenureFilter);
 
         if (matchesSearch && matchesTeam && matchesRole && matchesTenure) {
@@ -1506,14 +1492,14 @@
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td><strong>${r.name}</strong></td>
-            <td><input type="date" class="doh-input" value="${r.doh}" onchange="dohRoster[${idx}].doh = this.value; saveToCloud(); onMonthChange();"></td>
+            <td><input type="date" class="doh-input" value="${r.doh}" onchange="dohRoster[${idx}].doh = this.value; saveToCloud(); syncAllMonthsFromRoster(); onMonthChange();"></td>
             <td>
               <select class="team-select" onchange="dohRoster[${idx}].team = this.value; saveToCloud(); renderLeaderChips();">
                 ${selectOptionsHtml(teamLeaders, r.team)}
               </select>
             </td>
             <td>
-              <select class="role-select" onchange="dohRoster[${idx}].role = this.value; saveToCloud(); onMonthChange();">
+              <select class="role-select" onchange="dohRoster[${idx}].role = this.value; saveToCloud(); syncAllMonthsFromRoster(); onMonthChange();">
                 ${selectOptionsHtml(ROLE_OPTIONS, r.role)}
               </select>
             </td>
@@ -1547,6 +1533,7 @@
 
       dohRoster.unshift({ name, doh, team, role });
       saveToCloud();
+      syncAllMonthsFromRoster();
       renderDohTable();
       nameInput.value = "";
       dohInput.value = "";
@@ -1557,6 +1544,7 @@
       if (confirm(`Permanently delete ${dohRoster[idx].name} from roster?`)) {
         dohRoster.splice(idx, 1);
         saveToCloud();
+        syncAllMonthsFromRoster();
         renderDohTable();
         onMonthChange();
       }
@@ -1622,7 +1610,6 @@
       }
     }
 
-    // Survey trend: a HIGHER score is better (green up arrow); a lower score is red.
     function renderSurveyTrendCell(diff) {
       if (diff === null || isNaN(diff)) return `<span class="c-none">-</span>`;
       const txt = Math.abs(diff).toFixed(2);
@@ -1681,18 +1668,86 @@
       }
     }
 
+    /* ================= Dynamic Tenure Rebuild from Per-Agent Data ================= */
+    function rebuildTenureFromAgents(monthKey, targetGroup, dayFrom, dayTo) {
+      const rec = monthlyDataStore[monthKey];
+      if (!rec || !rec.agents || !rec.agents.length) return null;
+
+      const bucketKeys = ["1 Year above", "6-12 Months", "0-6 Months", "Trainee"];
+      const agg = {};
+      bucketKeys.forEach(k => agg[k] = emptyRaw());
+
+      const useWeeks = (dayFrom != null && dayTo != null);
+
+      rec.agents.forEach(a => {
+        const rosterEntry = findAgentInRoster(a.name);
+        if (!rosterEntry) return;
+
+        const grp = roleGroupOf(rosterEntry.role);
+        if (grp !== targetGroup) return;
+
+        const bucket = getTenureBucket(rosterEntry.doh, monthKey + "-01", rosterEntry.role);
+        if (!bucket || !agg[bucket]) return;
+
+        if (useWeeks) {
+          const wks = unpackWeeks(a);
+          const startWk = Math.ceil(dayFrom / 7);
+          const endWk = Math.ceil(dayTo / 7);
+          for (let w = startWk; w <= endWk; w++) {
+            if (wks[w]) addRaw(agg[bucket], wks[w]);
+          }
+        } else {
+          addRaw(agg[bucket], a);
+        }
+      });
+
+      const res = {};
+      bucketKeys.forEach(k => { res[k] = rawToTier(agg[k]); });
+      return res;
+    }
+
+    function syncAllMonthsFromRoster() {
+      const bucketKeys = ["1 Year above", "6-12 Months", "0-6 Months", "Trainee"];
+      Object.keys(monthlyDataStore).forEach(mKey => {
+        const rec = monthlyDataStore[mKey];
+        if (!rec || !rec.agents || !rec.agents.length) return;
+
+        const rebuiltTech = rebuildTenureFromAgents(mKey, 'techsup');
+        if (rebuiltTech) {
+          bucketKeys.forEach(k => { rec[k] = rebuiltTech[k]; });
+        }
+
+        const rebuiltDic = rebuildTenureFromAgents(mKey, 'dic');
+        if (rebuiltDic) {
+          if (!rec.dic) rec.dic = {};
+          bucketKeys.forEach(k => { rec.dic[k] = rebuiltDic[k]; });
+        }
+
+        saveMonthToCloud(mKey).catch(e => console.error('Sync month after roster edit:', e));
+      });
+    }
+
     function getRoleSource(monthKey) {
       const base = monthlyDataStore[monthKey];
       if (!base) return null;
-      if (roleView !== 'dic') return base;
+
+      // Always reflect current roster Role & DOH if per-agent data exists
+      const dynamicTiers = rebuildTenureFromAgents(monthKey, roleView);
+
+      if (roleView !== 'dic') {
+        return {
+          ...base,
+          ...(dynamicTiers || {})
+        };
+      }
       const dic = base.dic || {};
       return {
         name: base.name,
         maxDay: base.maxDay,
-        "1 Year above": dic["1 Year above"] || null,
-        "6-12 Months": dic["6-12 Months"] || null,
-        "0-6 Months": dic["0-6 Months"] || null,
-        "Trainee": dic["Trainee"] || null,
+        "1 Year above": (dynamicTiers ? dynamicTiers["1 Year above"] : dic["1 Year above"]) || null,
+        "6-12 Months": (dynamicTiers ? dynamicTiers["6-12 Months"] : dic["6-12 Months"]) || null,
+        "0-6 Months": (dynamicTiers ? dynamicTiers["0-6 Months"] : dic["0-6 Months"]) || null,
+        "Trainee": (dynamicTiers ? dynamicTiers["Trainee"] : dic["Trainee"]) || null,
         dailyBuckets: dic.dailyBuckets || null
       };
     }
@@ -1705,7 +1760,7 @@
       dohRoster.forEach(r => {
         if (!inRoleGroup(r.role)) return;
         if (r.doh && new Date(r.doh) > monthEnd) return;
-        const b = getTenureBucket(r.doh, refDateStr);
+        const b = getTenureBucket(r.doh, refDateStr, r.role);
         if (b === "1 Year above") c.y1++;
         else if (b === "6-12 Months") c.m6++;
         else if (b === "0-6 Months") c.m0++;
@@ -1724,7 +1779,7 @@
         if (r.role === "Tech Support Rep - Trainee") { trainees++; return; }
         if (r.role === "Tech Support Rep" || r.role === "Tech Support Rep - DIC") {
           agents++;
-          const b = getTenureBucket(r.doh, monthKey + "-01");
+          const b = getTenureBucket(r.doh, monthKey + "-01", r.role);
           if (b === "1 Year above") y1++;
           else if (b === "6-12 Months") m6++;
         }
@@ -1760,7 +1815,6 @@
       return computeRangeMetrics(monthKey, 1, dayLimit, false);
     }
 
-    // A stored day bucket is either the new running-totals shape or the older per-call-list shape
     function dayToRaw(d) {
       if (!d) return null;
       if (d.calls !== undefined) return d;
@@ -1780,6 +1834,21 @@
 
       const c = countRosterByBucket(monthKey);
       const bucketKeys = ["1 Year above", "6-12 Months", "0-6 Months", "Trainee"];
+
+      // If per-agent weekly data is available, compute dynamically so roster role/DOH edits take effect immediately
+      const rawRec = monthlyDataStore[monthKey];
+      if (rawRec && rawRec.agents && rawRec.agents.some(a => a.w && a.w.length)) {
+        const dynamicRange = rebuildTenureFromAgents(monthKey, roleView, dayFrom, dayTo);
+        if (dynamicRange) {
+          return {
+            "1 Year above": dynamicRange["1 Year above"] ? { ...dynamicRange["1 Year above"], count: c.y1 } : null,
+            "6-12 Months": dynamicRange["6-12 Months"] ? { ...dynamicRange["6-12 Months"], count: c.m6 } : null,
+            "0-6 Months": dynamicRange["0-6 Months"] ? { ...dynamicRange["0-6 Months"], count: c.m0 } : null,
+            "Trainee": dynamicRange["Trainee"] ? { ...dynamicRange["Trainee"], count: c.tr } : null,
+            _counts: c
+          };
+        }
+      }
 
       if (!baseData.dailyBuckets) {
         if (strict) return { "1 Year above": null, "6-12 Months": null, "0-6 Months": null, "Trainee": null, _counts: c, _noDaily: true };
@@ -1811,7 +1880,6 @@
       return result;
     }
 
-    // Survey pill on a KPI card
     function paintSurveyPill(id, tier) {
       const el = document.getElementById(id);
       if (!el) return;
@@ -1842,7 +1910,6 @@
         document.getElementById("card0to6").innerText = data["0-6 Months"] ? timeSecToHMS(data["0-6 Months"].aht) : "No Data";
         document.getElementById("cardTrainee").innerText = data["Trainee"] ? timeSecToHMS(data["Trainee"].aht) : ((data._counts && data._counts.tr > 0) ? "No Data" : "No Trainees");
 
-        // Make the numbers on the cards look "live" (not muted grey) when they have a value
         [["card1Year","1 Year above"],["card6to12","6-12 Months"],["card0to6","0-6 Months"],["cardTrainee","Trainee"]].forEach(([id, tier]) => {
           const el = document.getElementById(id);
           if (data[tier]) { el.style.fontSize = ''; el.style.color = ''; }
@@ -2048,8 +2115,6 @@
             },
             y: {
               grid: { display: false },
-              // autoSkip off: every tier (including Trainee) always gets its label,
-              // even in short charts. Before, Chart.js hid every other label.
               ticks: { autoSkip: false, font: { family: 'Plus Jakarta Sans', size: 10, weight: '800' }, color: '#334155' }
             }
           }
@@ -2066,7 +2131,6 @@
       chartInstanceHold = renderMiniBarChart("chartHold", chartInstanceHold, pick('hold'), labels, '#fde68a', '#b45309');
       chartInstanceConf = renderMiniBarChart("chartConf", chartInstanceConf, pick('conf'), labels, '#c4b5fd', '#6d28d9');
 
-      // Survey: each bar is coloured by the same green / yellow / red rule as the rest of the dashboard
       const sv = pick('survey');
       const svColors = sv.map(v => v > 0 ? heatForSurvey(v).bg : '#e2e8f0');
       chartInstanceSurvey = renderMiniBarChart("chartSurvey", chartInstanceSurvey, sv, labels, '#8fe3ac', '#0e8a60', {
@@ -2096,12 +2160,13 @@
       return s !== '' && s !== '-';
     }
 
-    function getTenureBucket(dohStr, refDateStr) {
+    function getTenureBucket(dohStr, refDateStr, role) {
+      if (role === "Tech Support Rep - Trainee") return "Trainee";
       if (!dohStr) return null;
       const doh = new Date(dohStr);
       const ref = new Date(refDateStr);
       const diffDays = (ref - doh) / (1000 * 3600 * 24);
-      if (diffDays < 45) return "Trainee";
+      if (diffDays < 45 && !role) return "Trainee";
 
       if (diffDays >= 365) return "1 Year above";
       if (diffDays >= 180) return "6-12 Months";
@@ -2305,6 +2370,7 @@
 
           ensureTeamLeadersFromRoster();
           saveToCloud().catch(() => {});
+          syncAllMonthsFromRoster();
           populateRosterSelects();
           renderLeaderChips();
           renderDohTable();
@@ -2349,7 +2415,6 @@
     let progressMonths = null;
     let progressSort = { key: 'change', dir: 'asc' };
 
-    /* Running totals: calls, time, cS/cN consult, hS/hN hold, fS/fN conference, sS/sN survey */
     const RAW_KEYS = ['calls', 'time', 'cS', 'cN', 'hS', 'hN', 'fS', 'fN', 'sS', 'sN'];
     function emptyRaw() { return { calls: 0, time: 0, cS: 0, cN: 0, hS: 0, hN: 0, fS: 0, fN: 0, sS: 0, sN: 0 }; }
     function addRaw(t, a) { RAW_KEYS.forEach(k => { t[k] += (a[k] || 0); }); }
@@ -2364,7 +2429,6 @@
         surveyN: a.sN || 0
       };
     }
-    // One call row added into a running-totals object
     function accumulateCall(t, o) {
       t.calls += o.calls;
       t.time += o.ahtSec * o.calls;
@@ -2373,7 +2437,6 @@
       if (hasTimeValue(o.confRaw)) { t.fS += o.confSec; t.fN++; }
       if (o.surveyW > 0) { t.sS += o.surveyScore * o.surveyW; t.sN += o.surveyW; }
     }
-    // Running totals -> the tier summary shown on the cards and charts (null when there are no calls)
     function rawToTier(a) {
       if (!a || !(a.calls > 0) || !(a.time > 0)) return null;
       const m = rawToMetrics(a);
@@ -2658,7 +2721,7 @@
         : role === 'Tech Support Rep' ? '<span class="ag-badge">REP</span>' : '';
 
       rows.forEach(r => {
-        const tier = r.doh ? getTenureBucket(r.doh, monthKey + '-01') : null;
+        const tier = r.doh ? getTenureBucket(r.doh, monthKey + '-01', r.role) : null;
 
         let ahtCell;
         if (r.aht == null) {
@@ -2916,7 +2979,7 @@
 
       const { periods } = data;
       const n = periods.length;
-      const tierOf = (r, pi) => r.doh ? getTenureBucket(r.doh, periods[pi].monthKey + '-01') : '1 Year above';
+      const tierOf = (r, pi) => r.doh ? getTenureBucket(r.doh, periods[pi].monthKey + '-01', r.role) : '1 Year above';
 
       const rows = data.rows.map(r => {
         const vals = r.cells.map(c => c ? c[metric.key] : null);
@@ -3095,7 +3158,6 @@
           return (parsedDate && !isNaN(parsedDate.getTime())) ? parsedDate.getDate() : null;
         }
 
-        // Every tenure tier is a small set of running totals (sums + counts), not a list of every call.
         const buildBuckets = () => ({
           "1 Year above": emptyRaw(),
           "6-12 Months": emptyRaw(),
@@ -3169,7 +3231,6 @@
 
           const monthRec = detectedMonthsData[monthKey];
 
-          // Per-agent totals (any roster role): whole month + week by week
           if (ahtSec > 0) {
             let ag = monthRec.agents[rosterEntry.name];
             if (!ag) ag = monthRec.agents[rosterEntry.name] = Object.assign({ name: rosterEntry.name, weeks: {} }, emptyRaw());
@@ -3181,11 +3242,10 @@
             }
           }
 
-          // Tech Sup and DIC rows go into separate buckets
           const group = roleGroupOf(rosterEntry.role);
           if (!group) continue;
 
-          const bucket = getTenureBucket(rosterEntry.doh, monthKey + "-01");
+          const bucket = getTenureBucket(rosterEntry.doh, monthKey + "-01", rosterEntry.role);
           if (!bucket) continue;
 
           const tBuckets = group === 'dic' ? monthRec.dicBuckets : monthRec.buckets;
@@ -3231,7 +3291,6 @@
           return;
         }
 
-        // Save every uploaded month (own document each) and confirm it really reached the cloud
         setUploadStatus('Saving to cloud...', 'var(--text-muted)');
         Promise.all(monthKeys.map(k => saveMonthToCloud(k)))
           .then(() => {
