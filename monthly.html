@@ -315,6 +315,40 @@
       min-height: 0;
     }
 
+    /* Comparison Delta Strip under Consult / Hold / Conference */
+    .comp-delta-strip {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.35rem;
+      padding: 0.28rem 0.45rem;
+      margin-top: 0.25rem;
+      background: #f8faff;
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      flex-shrink: 0;
+    }
+    .delta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.28rem;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.63rem;
+      font-weight: 800;
+      padding: 0.14rem 0.45rem;
+      border-radius: 7px;
+      white-space: nowrap;
+    }
+    .delta-label {
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      font-weight: 800;
+      color: var(--text-muted);
+      font-size: 0.62rem;
+    }
+    .delta-good { background: var(--emerald-bg); color: #059669; border: 1px solid rgba(16, 185, 129, 0.28); }
+    .delta-bad { background: var(--rose-bg); color: #e11d48; border: 1px solid rgba(244, 63, 94, 0.28); }
+    .delta-neutral { background: var(--teal-glow); color: var(--teal-primary); border: 1px solid var(--border-subtle); }
+
     /* Settings Modal */
     .modal-overlay {
       position: fixed;
@@ -456,7 +490,10 @@
         </div>
         <div class="dual-chart-row">
           <div class="chart-box"><canvas id="ahtSummaryChart"></canvas></div>
-          <div class="chart-box"><canvas id="consultHoldConfChart"></canvas></div>
+          <div style="display:flex; flex-direction:column; min-height:0; height:100%;">
+            <div class="chart-box" style="flex:1; min-height:0;"><canvas id="consultHoldConfChart"></canvas></div>
+            <div id="chcDeltaStrip" class="comp-delta-strip"></div>
+          </div>
         </div>
       </div>
 
@@ -541,9 +578,6 @@
       firebase.initializeApp(firebaseConfig);
     }
     const db = firebase.firestore();
-    // Some corporate networks/proxies block Firestore's default streaming (WebChannel)
-    // connection, which makes writes look successful locally but never actually
-    // reach the cloud. Forcing long-polling works around that.
     try {
       db.settings({ experimentalForceLongPolling: true });
     } catch (settingsErr) {
@@ -552,29 +586,19 @@
 
     Chart.register(ChartDataLabels);
 
-    /* =====================================================================
-       CHART LOOK & FEEL (visual styling only — no data or logic lives here)
-       - gradient bars with rounded ends and a soft "track" behind each bar
-       - white pill value labels with a colored outline
-       - dashed, borderless grid and dark rounded tooltips
-       - donut with rounded slices and the SLA % printed in the middle
-       Month 1 is always the indigo -> cyan family, Month 2 the sunset family.
-       ===================================================================== */
     Chart.defaults.font.family = "'Plus Jakarta Sans', sans-serif";
     Chart.defaults.color = '#64748b';
-    // Change only these two values. (Replacing the whole animation object strips the internal fields
-    // Chart.js needs to animate gradient fills, which makes every chart fail to draw.)
     Chart.defaults.animation.duration = 900;
     Chart.defaults.animation.easing = 'easeOutQuart';
 
     const PAL = {
-      month:   [['#3b4cca', '#4cc9f0'], ['#ff7a45', '#ffc53d']], // [dark end, light end] per month slot
+      month:   [['#3b4cca', '#4cc9f0'], ['#ff7a45', '#ffc53d']],
       consult: ['#3a86ff', '#4cc9f0'],
       hold:    ['#ff9f1c', '#ffd166'],
       conf:    ['#6d28d9', '#b388ff']
     };
-    const SOLID = ['#4361ee', '#ff8a3d'];          // flat versions for the donut
-    const TEXT_COLORS = ['#2b3a9e', '#d9480f'];    // label text for month 1 / month 2
+    const SOLID = ['#4361ee', '#ff8a3d'];
+    const TEXT_COLORS = ['#2b3a9e', '#d9480f'];
     const TRACK = 'rgba(67, 97, 238, 0.07)';
     const GRID = 'rgba(100, 116, 139, 0.16)';
 
@@ -591,7 +615,6 @@
     const monthFill = (horizontal) => (c) => makeGradient(c.chart, PAL.month[c.dataIndex % 2], horizontal);
     const metricFill = (pair) => (c) => makeGradient(c.chart, pair, false);
 
-    // White value pill, outlined in the month's color
     function pillLabels(size, extra) {
       return Object.assign({
         color: (c) => TEXT_COLORS[c.dataIndex % 2],
@@ -643,7 +666,6 @@
       ctx.closePath();
     }
 
-    // Soft rounded track drawn behind every bar of the first dataset
     const barTrackPlugin = {
       id: 'barTrack',
       beforeDatasetsDraw(chart, args, opts) {
@@ -667,7 +689,6 @@
       }
     };
 
-    // Big number in the hole of the rings
     const donutCenterPlugin = {
       id: 'donutCenter',
       afterDraw(chart, args, opts) {
@@ -694,7 +715,6 @@
       }
     };
 
-    // Round "candy" head at the end of a thin bar (lollipop look)
     const lollipopCapPlugin = {
       id: 'lollipopCap',
       afterDatasetsDraw(chart, args, opts) {
@@ -704,7 +724,7 @@
         const ctx = chart.ctx;
         ctx.save();
         meta.data.forEach((bar, i) => {
-          const p = bar.getProps(['x', 'y'], true); // end point of the bar on the value axis
+          const p = bar.getProps(['x', 'y'], true);
           const pair = PAL.month[i % 2];
           ctx.shadowColor = 'rgba(43, 58, 158, 0.28)';
           ctx.shadowBlur = 10;
@@ -720,7 +740,6 @@
       }
     };
 
-    // Dashed goal line with a small tag (used for the 18:30 handle-time target)
     const targetLinePlugin = {
       id: 'targetLine',
       afterDatasetsDraw(chart, args, opts) {
@@ -747,7 +766,6 @@
       }
     };
 
-    // Adds breathing room between a chart's legend and the bars underneath it
     const legendSpacingPlugin = {
       id: 'legendSpacing',
       beforeInit(chart, args, opts) {
@@ -760,7 +778,6 @@
       }
     };
 
-    // Diagonal-stripe fill for the volume columns
     function stripeFill(c) {
       const pair = PAL.month[c.dataIndex % 2];
       const cv = document.createElement('canvas');
@@ -792,16 +809,8 @@
       return yNum * 100 + mNum;
     }
 
-    // monthlyAHTStore: { "September - 2026": { ahtSec, consultSec, holdSec, confSec, surveyScore, responded, totalCalls } }
-    // monthlySlaStore: { "September - 2026": 19 }  (weighted SLA % for that month)
     let monthlyAHTStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_AHT_STORE') || 'null') || {};
     let monthlySlaStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_SLA_STORE') || 'null') || {};
-
-    // Per-day breakdowns (from files that have real per-call/per-hour dates) - used to
-    // build apples-to-apples "coverage" comparisons when one month is only partially complete.
-    // monthlyAHTDailyStore: { monthKey: { dayNum: {calls, sumAHT, sumConsult, sumHold, sumConf, surveySum, surveyCount} } }
-    // monthlySlaDailyStore: { monthKey: { dayNum: {calls, weightedSlaSum} } }
-    // monthlyMaxDayStore: { monthKey: lastDayNumberSeenInUploadedData }
     let monthlyAHTDailyStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_AHT_DAILY_STORE') || 'null') || {};
     let monthlySlaDailyStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_SLA_DAILY_STORE') || 'null') || {};
     let monthlyMaxDayStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_MAXDAY_STORE') || 'null') || {};
@@ -823,6 +832,15 @@
       const mins = Math.floor((s % 3600) / 60);
       const rem = s % 60;
       return `${hrs}:${String(mins).padStart(2,'0')}:${String(rem).padStart(2,'0')}`;
+    }
+
+    function formatSignedDeltaSec(deltaSec) {
+      if (deltaSec === 0) return "0m 0s";
+      const sign = deltaSec < 0 ? "-" : "+";
+      const abs = Math.abs(Math.round(deltaSec));
+      const m = Math.floor(abs / 60);
+      const s = abs % 60;
+      return `${sign}${m}m ${String(s).padStart(2, '0')}s`;
     }
 
     function setViewMode(mode) {
@@ -861,10 +879,8 @@
 
       if (!ahtData && slaPercent === undefined) {
         if (!hasAnyData) {
-          // Nothing uploaded yet anywhere - show illustrative sample data
           return { ahtSec: 1190, consultSec: 291, holdSec: 84, confSec: 221, surveyScore: 4.64, responded: 222, slaPercent: 19, totalCalls: 3005 };
         }
-        // Data has been uploaded for other months, but not this one
         return { ahtSec: 0, consultSec: 0, holdSec: 0, confSec: 0, surveyScore: 0, responded: 0, slaPercent: 0, totalCalls: 0 };
       }
 
@@ -886,7 +902,6 @@
       return Array.from(set).sort((a, b) => parseMonthYearSortKey(b) - parseMonthYearSortKey(a));
     }
 
-    // Number of calendar days in a "Month - Year" label, e.g. "February - 2026" -> 28.
     function daysInMonthLabel(monthKey) {
       const clean = monthKey.split(' - ')[0].trim().toLowerCase();
       const mNum = monthOrderMap[clean];
@@ -896,9 +911,6 @@
       return new Date(year, mNum, 0).getDate();
     }
 
-    // Recomputes AHT/Consult/Hold/Conference/CSAT limited to days 1..dayLimit, using the
-    // per-day breakdown captured at upload time. Returns null if no daily detail is available
-    // for this month (e.g. it came from the older single-cell "Agent Summary" template).
     function computeAHTMetricsUpToDay(monthKey, dayLimit) {
       const daily = monthlyAHTDailyStore[monthKey];
       if (!daily) return null;
@@ -928,7 +940,6 @@
       };
     }
 
-    // Recomputes weighted SLA % limited to days 1..dayLimit. Returns null if no daily detail exists.
     function computeSlaUpToDay(monthKey, dayLimit) {
       const daily = monthlySlaDailyStore[monthKey];
       if (!daily) return null;
@@ -941,8 +952,6 @@
       return Math.round((weighted / calls) * 100);
     }
 
-    // Decides whether a Month-Comparison pair needs day-limited "coverage" matching
-    // (one or both months are still partial) or can use full-month totals (both complete).
     function resolveComparisonCoverage(monthA, monthB) {
       const maxDayA = monthlyMaxDayStore[monthA] || 0;
       const maxDayB = monthlyMaxDayStore[monthB] || 0;
@@ -1043,12 +1052,6 @@
       });
     }
 
-    // Single Month view used to trust the stored top-level aggregate (monthlyAHTStore)
-    // directly. That field can go stale/corrupted if it was written by an older upload
-    // pass, and unlike Month Comparison (which always recomputes from the per-day
-    // breakdown), Single Month had no way to self-correct. This recomputes the full
-    // month straight from the same per-day breakdown Month Comparison already relies on,
-    // and only falls back to the stored aggregate when no daily detail exists at all.
     function getFullMonthMetrics(monthKey) {
       const fallback = getAggregatedMetricsForMonth(monthKey);
       const dayLimit = daysInMonthLabel(monthKey);
@@ -1129,6 +1132,34 @@
       }
     }
 
+    function updateCHCDeltaStrip(months, dataMap) {
+      const strip = document.getElementById('chcDeltaStrip');
+      if (!strip) return;
+
+      if (activeMode !== 'comp' || months.length < 2 || months[0] === months[1]) {
+        strip.style.display = 'none';
+        strip.innerHTML = '';
+        return;
+      }
+
+      const m1 = dataMap[months[0]] || {};
+      const m2 = dataMap[months[1]] || {};
+
+      const items = [
+        { label: 'Consult', delta: (m1.consultSec || 0) - (m2.consultSec || 0) },
+        { label: 'Hold',    delta: (m1.holdSec || 0)    - (m2.holdSec || 0) },
+        { label: 'Conf',    delta: (m1.confSec || 0)    - (m2.confSec || 0) }
+      ];
+
+      strip.innerHTML = items.map(item => {
+        const cls = item.delta < 0 ? 'delta-good' : (item.delta > 0 ? 'delta-bad' : 'delta-neutral');
+        const arrow = item.delta < 0 ? '▼' : (item.delta > 0 ? '▲' : '•');
+        const valText = formatSignedDeltaSec(item.delta);
+        return `<span class="delta-pill ${cls}" title="${months[0]} vs ${months[1]}"><span class="delta-label">${item.label}:</span> ${arrow} ${valText}</span>`;
+      }).join('');
+      strip.style.display = 'flex';
+    }
+
     function renderHandleTimeCharts(months, dataMap) {
       /* 1) Average Handle Time -> lollipop with a 18:30 target line */
       const ahtCtx = document.getElementById('ahtSummaryChart').getContext('2d');
@@ -1176,27 +1207,39 @@
       const brkCtx = document.getElementById('consultHoldConfChart').getContext('2d');
       const capsule = { borderRadius: 20, borderSkipped: false, maxBarThickness: 22, categoryPercentage: 0.72, barPercentage: 0.85 };
       const datasets = [
-        Object.assign({ label: 'Consult', data: months.map(m => dataMap[m]?.consultSec || 0), backgroundColor: metricFill(PAL.consult), _txt: '#1d6fd6' }, capsule),
-        Object.assign({ label: 'Hold', data: months.map(m => dataMap[m]?.holdSec || 0), backgroundColor: metricFill(PAL.hold), _txt: '#b45309' }, capsule),
-        Object.assign({ label: 'Conference', data: months.map(m => dataMap[m]?.confSec || 0), backgroundColor: metricFill(PAL.conf), _txt: '#6d28d9' }, capsule)
+        Object.assign({ label: 'Consult', data: months.map(m => dataMap[m]?.consultSec || 0), backgroundColor: metricFill(PAL.consult), _txt: '#1d6fd6', _key: 'consultSec' }, capsule),
+        Object.assign({ label: 'Hold', data: months.map(m => dataMap[m]?.holdSec || 0), backgroundColor: metricFill(PAL.hold), _txt: '#b45309', _key: 'holdSec' }, capsule),
+        Object.assign({ label: 'Conference', data: months.map(m => dataMap[m]?.confSec || 0), backgroundColor: metricFill(PAL.conf), _txt: '#6d28d9', _key: 'confSec' }, capsule)
       ];
+
+      updateCHCDeltaStrip(months, dataMap);
 
       chartInstances.breakdown = new Chart(brkCtx, {
         type: 'bar',
         data: { labels: months, datasets: datasets },
         options: {
           responsive: true, maintainAspectRatio: false,
-          layout: { padding: { top: 6, bottom: 2 } },
+          layout: { padding: { top: 4, bottom: 0 } },
           plugins: {
             legend: {
               position: 'top',
               align: 'center',
-              labels: { usePointStyle: true, pointStyle: 'circle', boxWidth: 10, boxHeight: 10, padding: 26, font: { family: 'Plus Jakarta Sans', size: 12.5, weight: '800' }, color: '#334155' }
+              labels: { usePointStyle: true, pointStyle: 'circle', boxWidth: 10, boxHeight: 10, padding: 22, font: { family: 'Plus Jakarta Sans', size: 12, weight: '800' }, color: '#334155' }
             },
-            legendSpacing: { extra: 30 },
-            tooltip: tooltipStyle({ label: (c) => ` ${c.dataset.label}  ${timeSecToHMS(c.parsed.y)}` }),
+            legendSpacing: { extra: 24 },
+            tooltip: tooltipStyle({
+              label: (c) => {
+                const base = ` ${c.dataset.label}  ${timeSecToHMS(c.parsed.y)}`;
+                if (activeMode === 'comp' && months.length > 1 && c.dataIndex === 0) {
+                  const key = c.dataset._key;
+                  const diff = (dataMap[months[0]]?.[key] || 0) - (dataMap[months[1]]?.[key] || 0);
+                  return `${base} (${formatSignedDeltaSec(diff)} vs ${months[1]})`;
+                }
+                return base;
+              }
+            }),
             datalabels: {
-              anchor: 'end', align: 'top', offset: 4,
+              anchor: 'end', align: 'top', offset: 3,
               color: (c) => c.dataset._txt,
               backgroundColor: 'rgba(255, 255, 255, 0.96)',
               borderColor: (c) => c.dataset._txt + '44',
@@ -1208,8 +1251,8 @@
             }
           },
           scales: {
-            y: axisStyle({ max: 350, ticks: { callback: (val) => timeSecToHMS(val), font: { family: 'JetBrains Mono', size: 10.5, weight: '600' }, color: '#94a3b8', stepSize: 60, padding: 6 } }),
-            x: categoryAxis(12)
+            y: axisStyle({ max: 350, ticks: { callback: (val) => timeSecToHMS(val), font: { family: 'JetBrains Mono', size: 10, weight: '600' }, color: '#94a3b8', stepSize: 60, padding: 5 } }),
+            x: categoryAxis(11.5)
           }
         }
       });
@@ -1358,7 +1401,6 @@
       });
     }
 
-    // Save to Firebase Cloud & Local Cache
     function saveToCloud() {
       localStorage.setItem('PETRO_MONTHLY_AHT_STORE', JSON.stringify(monthlyAHTStore));
       localStorage.setItem('PETRO_MONTHLY_SLA_STORE', JSON.stringify(monthlySlaStore));
@@ -1378,7 +1420,6 @@
       }).catch(err => console.error("Firebase save error:", err));
     }
 
-    // Load from Firebase Cloud on startup with local cache fallback
     function loadFromCloud() {
       db.collection('petro_reports').doc('monthly_summary_master').get().then(doc => {
         if (doc.exists) {
@@ -1417,10 +1458,6 @@
       }).catch(err => console.log("Cloud fetch note:", err));
     }
 
-    // Parses the "Raw Data" sheet: one row per call, with real MONTH + DATE columns.
-    // Returns { "August - 2026": {...metrics}, "September - 2026": {...metrics} }
-    // Because every call already has its own month, one upload can populate
-    // every month present in the file - no manual "current month" cell needed.
     function parseRawDataSheet(sheet) {
       const raw = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true });
 
@@ -1445,7 +1482,7 @@
 
       const toSec = (v) => parseSecOrNull(v) || 0;
       const buckets = {};
-      const dailyBuckets = {}; // monthKey -> { dayNum -> {calls, sumAHT, sumConsult, countConsult, sumHold, countHold, sumConf, countConf, surveySum, surveyCount} }
+      const dailyBuckets = {};
       const maxDayByMonth = {};
 
       for (let r = headerRowIdx + 1; r < raw.length; r++) {
@@ -1466,10 +1503,6 @@
         if (!buckets[monthKey]) buckets[monthKey] = { calls: 0, sumAHT: 0, sumConsult: 0, countConsult: 0, sumHold: 0, countHold: 0, sumConf: 0, countConf: 0, surveySum: 0, surveyCount: 0 };
         const b = buckets[monthKey];
         const aht = toSec(row[colIdx.aht]);
-        // A call with no consult/hold/conference leg is stored as "-" (blank), not zero -
-        // Excel's own AVERAGEIFS ignores those blanks entirely rather than averaging them
-        // in as 0, so we mirror that here: only calls that actually had that leg count
-        // toward its average.
         const consultRaw = parseSecOrNull(row[colIdx.consult]);
         const holdRaw = parseSecOrNull(row[colIdx.hold]);
         const confRaw = parseSecOrNull(row[colIdx.conf]);
@@ -1516,8 +1549,6 @@
       return { metrics: result, daily: dailyBuckets, maxDay: maxDayByMonth };
     }
 
-    // Fallback for older single-month "Agent Summary" cumulative templates.
-    // Returns { [monthKey]: metrics } with exactly one entry, or null.
     function parseAgentSummarySheet(sheet) {
       const raw = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true });
 
@@ -1613,10 +1644,6 @@
           const data = new Uint8Array(evt.target.result);
           const wb = XLSX.read(data, { type: 'array' });
 
-          // Prefer "Raw Data" (per-call rows, real MONTH+DATE columns) - one upload
-          // then populates every month the file contains, plus per-day breakdowns
-          // used for coverage-based comparisons. Fall back to the older single-month
-          // "Agent Summary" cumulative sheet if Raw Data isn't present (no daily detail).
           let monthsMetrics = null;
           let monthsDaily = {};
           let monthsMaxDay = {};
@@ -1683,7 +1710,6 @@
           const sheet = wb.Sheets[wb.SheetNames[0]];
           const raw = XLSX.utils.sheet_to_json(sheet, { header: 1 });
 
-          // Locate header row dynamically (this template has it around row 17, but detect it to be safe)
           let headerRowIdx = -1;
           const colIdx = { date: 0, calls: 5, sla: 7 };
           for (let r = 0; r < Math.min(30, raw.length); r++) {
@@ -1699,8 +1725,6 @@
           }
           if (headerRowIdx === -1) headerRowIdx = 16;
 
-          // Dates in this report come as "YYYY/MM/DD" - aggregate call-weighted SLA per month
-          // AND per day (so partial-month comparisons can line up the same day range).
           const perMonthAgg = {};
           const perMonthDaily = {};
           const perMonthMaxDay = {};
@@ -1773,7 +1797,6 @@
     }
 
     window.addEventListener("DOMContentLoaded", () => {
-      // 1. Instant local cache load so graphs display immediately
       monthlyAHTStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_AHT_STORE') || 'null') || {};
       monthlySlaStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_SLA_STORE') || 'null') || {};
       monthlyAHTDailyStore = JSON.parse(localStorage.getItem('PETRO_MONTHLY_AHT_DAILY_STORE') || 'null') || {};
@@ -1790,12 +1813,10 @@
       initMonthDropdowns();
       renderActiveView();
 
-      // Force canvas layout resize trigger
       setTimeout(() => {
         window.dispatchEvent(new Event('resize'));
       }, 200);
 
-      // 2. Background cloud sync
       loadFromCloud();
     });
   </script>
